@@ -113,8 +113,8 @@ function OrderConfirmation() {
           ))}
 
           <div className='divider' />
-          <div className='sum-row'><span className='muted'>Subtotal</span><span>${subtotal}</span></div>
-          <div className='sum-row'><span className='muted'>Standard shipping</span><span>${shipping}</span></div>
+          <div className='sum-row'><span className='muted'>Subtotal</span><span>₱{subtotal}</span></div>
+          <div className='sum-row'><span className='muted'>Standard shipping</span><span>₱{shipping}</span></div>
           <div className='divider' />
           <div className='sum-row total'>
             <span>{payment === 'cod' ? 'Total due on delivery' : 'Total due'}</span>
