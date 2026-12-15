@@ -35,6 +35,7 @@
 import { Link, Navigate, useLocation } from 'react-router-dom'
 import { Check, ArrowRight } from 'lucide-react'
 import { formatPrice } from '../utils/formatPrice'
+import ProofUpload from '../components/ProofUpload'
 
 const paymentInfo = {
   cod: {
@@ -43,14 +44,14 @@ const paymentInfo = {
     note: 'We’ll confirm delivery timing by email and send tracking details after dispatch. No payment has been collected online.',
   },
   ewallet: {
-    label: 'E-wallet',
-    headline: () => 'Payment instructions are in your order email.',
-    note: 'We’ll confirm delivery timing by email and send tracking details after dispatch. No payment has been collected online.',
+    label: 'GCash',
+    headline: () => 'Send your payment, then upload the screenshot below.',
+    note: 'We’ll confirm your payment and send delivery updates by email.',
   },
   bank: {
     label: 'Bank transfer',
-    headline: () => 'Transfer details are in your order email.',
-    note: 'We’ll confirm delivery timing by email and send tracking details after dispatch. No payment has been collected online.',
+    headline: () => 'Send your payment, then upload the screenshot below.',
+    note: 'We’ll confirm your payment and send delivery updates by email.',
   },
 }
 
@@ -113,8 +114,8 @@ function OrderConfirmation() {
           ))}
 
           <div className='divider' />
-          <div className='sum-row'><span className='muted'>Subtotal</span><span>₱{subtotal}</span></div>
-          <div className='sum-row'><span className='muted'>Standard shipping</span><span>₱{shipping}</span></div>
+          <div className='sum-row'><span className='muted'>Subtotal</span><span>{formatPrice(subtotal)}</span></div>
+          <div className='sum-row'><span className='muted'>Standard shipping</span><span>{formatPrice(shipping)}</span></div>
           <div className='divider' />
           <div className='sum-row total'>
             <span>{payment === 'cod' ? 'Total due on delivery' : 'Total due'}</span>
@@ -137,6 +138,12 @@ function OrderConfirmation() {
             <p className='label'>{info.label}</p>
             <p className='address'>{info.headline(total)}</p>
             <p className='small muted'>{info.note}</p>
+
+             {payment !== 'cod' && (
+              <div style={{ marginTop: '24px' }}>
+              <ProofUpload orderNumber={orderNumber} />
+              </div>
+               )}
           </div>
         </div>
 

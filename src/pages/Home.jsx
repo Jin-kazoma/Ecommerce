@@ -46,11 +46,11 @@
 
 import { Link } from 'react-router-dom'
 import { ArrowRight, ArrowUpRight, ShieldCheck, ClipboardCheck, Banknote } from 'lucide-react'
-import { products } from '../data/products'
 import PhoneCard from '../components/product/PhoneCard'
 import heroImg from '../assets/hero.jpg'
 import { formatPrice } from '../utils/formatPrice'
 import { brands } from '../data/brands'
+import { useState, useEffect } from 'react'
 
 
 const trust = [
@@ -60,7 +60,18 @@ const trust = [
 ]
 
 function Home() {
+
+  const [products, setProducts] = useState([])
+
+  useEffect(() => {
+    fetch('http://localhost:5000/api/products')
+      .then((res) => res.json())
+      .then(setProducts)
+      .catch(() => {})
+  }, [])
+
   const featured = products.slice(0, 4)
+  const lowest = products.length ? Math.min(...products.map((p) => p.base_price)) : null
 
   return (
     <>
@@ -81,7 +92,8 @@ function Home() {
           <img src={heroImg} alt='Iqoo z11-turbo' />
           <div className='hero-caption small'>
             <span>iQOO Z11 Turbo · White</span>
-            <span className='muted'>From {formatPrice(Math.min(...products.map((p) => p.price)))}</span>
+            {lowest !== null && <span className='muted'>From {formatPrice(lowest)}</span>}
+            {/* <span className='muted'>From {formatPrice(Math.min(...products.map((p) => p.price)))}</span>   */}
           </div>
         </div>
       </section>
@@ -98,7 +110,8 @@ function Home() {
         </div>
         <div className='grid-4'>
           {featured.map((p) => (
-            <PhoneCard key={p.id} product={p} />
+            <PhoneCard key={p.product_id} product={p} />
+            // <PhoneCard key={p.id} product={p} />
           ))}
         </div>
       </section>

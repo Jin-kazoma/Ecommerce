@@ -29,7 +29,6 @@ function Footer() {
 
         <div className='footer-group'>
           <p className='label'>Information</p>
-          <Link to='/login'>Sign in</Link>
           <Link to='/about'>About us</Link>
           <Link to='/shop'>Privacy policy</Link>
           <Link to='/shop'>Terms of service</Link>
