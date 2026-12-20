@@ -1,0 +1,376 @@
+
+import 'dotenv/config'
+import express from 'express'
+import cors from 'cors'
+import helmet from 'helmet'
+import bcrypt from 'bcryptjs'
+import pool from './db.js'
+import crypto from 'crypto'
+import nodemailer from 'nodemailer'
+
+const app = express()
+
+app.use(helmet())
+app.use(cors({ origin: process.env.CLIENT_URL }))
+app.use(express.json({ limit: '1mb' }))
+
+// Email transporter (Nodemailer)
+const transporter = nodemailer.createTransport({
+  host: process.env.SMTP_HOST,
+  port: Number(process.env.SMTP_PORT) || 587,
+  secure: false,
+  auth: {
+    user: process.env.SMTP_USER,
+    pass: process.env.SMTP_PASS,
+  },
+})
+
+// --- HEALTH CHECK ---
+app.get('/api/health', async (req, res, next) => {
+  try {
+    const [rows] = await pool.query('SELECT COUNT(*) AS brands FROM brands')
+    res.json({ ok: true, database: 'connected', brands: rows[0].brands })
+  } catch (err) {
+    next(err)
+  }
+})
+
+// --- AUTH ROUTES ---
+app.post('/api/auth/register', async (req, res, next) => {
+  try {
+    const { full_name, email, password, role = 'CUSTOMER' } = req.body
+    if (!email || !password) {
+      return res.status(400).json({ error: 'Email and password required' })
+    }
+    const hash = await bcrypt.hash(password, 10)
+    const [result] = await pool.query(
+      `INSERT INTO users (full_name, email, password_hash, role) VALUES (?, ?, ?, ?)`,
+      [full_name || email.split('@')[0], email.toLowerCase(), hash, role]
+    )
+    res.status(201).json({
+      id: result.insertId,
+      full_name: full_name || email.split('@')[0],
+      email: email.toLowerCase(),
+      role,
+    })
+  } catch (err) {
+    if (err.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ error: 'Email already registered' })
+    }
+    next(err)
+  }
+})
+
+app.post('/api/auth/login', async (req, res, next) => {
+  try {
+    const { email, password } = req.body
+    if (!email || !password) {
+      return res.status(400).json({ error: 'Email and password required' })
+    }
+    const [users] = await pool.query(
+      `SELECT user_id, full_name, email, password_hash, role FROM users WHERE email = ?`,
+      [email.toLowerCase()]
+    )
+    if (users.length === 0) {
+      return res.status(401).json({ error: 'Invalid email or password' })
+    }
+    const user = users[0]
+    const valid = await bcrypt.compare(password, user.password_hash)
+    if (!valid) {
+      return res.status(401).json({ error: 'Invalid email or password' })
+    }
+    const { password_hash: _pw, ...safeUser } = user
+    res.json({ ok: true, user: safeUser })
+  } catch (err) {
+    next(err)
+  }
+})
+
+// POST /api/auth/forgot-password
+app.post('/api/auth/forgot-password', async (req, res, next) => {
+  try {
+    const { email } = req.body
+    const token = crypto.randomBytes(32).toString('hex')
+    const expires = new Date(Date.now() + 30 * 60000)
+
+    const [result] = await pool.query(
+      'UPDATE users SET reset_token_hash = ?, reset_expires = ? WHERE email = ?',
+      [token, expires, email.toLowerCase()]
+    )
+
+    if (result.affectedRows === 0) {
+      return res.json({ ok: true, message: 'If account exists, link was created' })
+    }
+
+    const resetLink = `http://localhost:5173/reset-password?token=${token}`
+
+    await transporter.sendMail({
+      from: `"Mobosen" <${process.env.SMTP_USER}>`,
+      to: email.toLowerCase(),
+      subject: 'Reset your Mobosen password',
+      text: `Click this link to reset your password: ${resetLink}\n\nThis link expires in 30 minutes.`,
+      html: `<p>Click <a href="${resetLink}">here</a> to reset your password.</p><p>This link expires in 30 minutes.</p>`,
+    })
+
+    res.json({ ok: true })
+  } catch (err) {
+    next(err)
+  }
+})
+
+// POST /api/auth/reset-password
+app.post('/api/auth/reset-password', async (req, res, next) => {
+  try {
+    const { token, password } = req.body
+    const hash = await bcrypt.hash(password, 10)
+
+    const [users] = await pool.query(
+      'SELECT user_id FROM users WHERE reset_token_hash = ? AND reset_expires > NOW()',
+      [token]
+    )
+
+    if (users.length === 0) {
+      return res.status(400).json({ error: 'Link invalid or expired' })
+    }
+
+    await pool.query(
+      'UPDATE users SET password_hash = ?, reset_token_hash = NULL, reset_expires = NULL WHERE user_id = ?',
+      [hash, users[0].user_id]
+    )
+
+    res.json({ ok: true })
+  } catch (err) {
+    next(err)
+  }
+})
+
+// --- BRANDS ROUTE ---
+app.get('/api/brands', async (req, res, next) => {
+  try {
+    const [brands] = await pool.query('SELECT * FROM brands ORDER BY name ASC')
+    res.json(brands)
+  } catch (err) { next(err) }
+})
+
+// --- PRODUCTS ROUTES ---
+// GET all active products with main image URL
+// app.get('/api/products', async (req, res, next) => {
+//   try {
+//     const query = `
+//       SELECT p.*, 
+//              (SELECT image_path 
+//               FROM product_variants 
+//               WHERE product_id = p.product_id 
+//               ORDER BY is_main DESC, variant_id ASC 
+//               LIMIT 1) AS image_path
+//       FROM products p 
+//       WHERE p.is_active = 1
+//     `
+//     const [products] = await pool.query(query)
+//     res.json(products)
+//   } catch (err) { next(err) }
+// })
+
+// REPLACE your current GET /api/products route with this:
+app.get('/api/products', async (req, res, next) => {
+  try {
+    const query = `
+      SELECT p.*, b.name AS brand,
+             (SELECT image_path 
+              FROM product_variants 
+              WHERE product_id = p.product_id 
+              ORDER BY is_main DESC, variant_id ASC 
+              LIMIT 1) AS image_path
+      FROM products p
+      LEFT JOIN brands b ON p.brand_id = b.brand_id
+      WHERE p.is_active = 1
+    `
+    const [products] = await pool.query(query)
+    res.json(products)
+  } catch (err) { next(err) }
+})
+
+// POST a new product
+// app.post('/api/products', async (req, res, next) => {
+//   try {
+//     const { name, brand_id, description, base_price, image_url } = req.body
+//     const [pResult] = await pool.query(
+//       'INSERT INTO products (name, brand_id, description, base_price) VALUES (?, ?, ?, ?)',
+//       [name, brand_id, description, base_price]
+//     )
+//     await pool.query(
+//         'INSERT INTO product_variants (product_id, image_path, color, ram_gb, storage_gb, price, stock_qty, is_main) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+//         [pResult.insertId, image_url, 'Default', 0, 0, base_price, 10, 1]
+//     )
+//     res.status(201).json({ ok: true })
+//   } catch (err) { next(err) }
+// })
+
+// app.post('/api/products', async (req, res, next) => {
+//   const connection = await pool.getConnection();
+//   try {
+//     await connection.beginTransaction();
+//     const { name, brand_id, description, base_price, variants } = req.body;
+    
+//     // 1. Insert product
+//     const [pResult] = await connection.query(
+//       'INSERT INTO products (name, brand_id, description, base_price) VALUES (?, ?, ?, ?)',
+//       [name, brand_id, description, base_price]
+//     );
+//     const productId = pResult.insertId;
+
+//     // 2. Insert all variants
+//     for (const v of variants) {
+//       await connection.query(
+//         'INSERT INTO product_variants (product_id, color, ram_gb, storage_gb, price, stock_qty, image_path, is_main) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+//         [productId, v.color, v.ram_gb, v.storage_gb, v.price, v.stock_qty, v.image_path, 1]
+//       );
+//     }
+
+//     await connection.commit();
+//     res.status(201).json({ ok: true });
+//   } catch (err) {
+//     await connection.rollback();
+//     next(err);
+//   } finally {
+//     connection.release();
+//   }
+// });
+
+// POST a new product
+app.post('/api/products', async (req, res, next) => {
+  try {
+    const { name, brand_id, description, base_price, variants } = req.body;
+    
+
+    // Stop if the price is empty or invalid
+    if (!(Number(base_price) > 0)) {
+      const msg = 'Please enter a valid price';
+      return res.status(400).json({ message: msg, error: msg });
+    }
+
+    // 1. Insert product
+    const [pResult] = await pool.query(
+      'INSERT INTO products (name, brand_id, description, base_price) VALUES (?, ?, ?, ?)',
+      [name, brand_id, description, base_price]
+    );
+    const productId = pResult.insertId;
+
+    // 2. Insert variants, convert empty string price to 0 if necessary
+    for (const v of variants) {
+      const price = Number(v.price) || 0; // Convert to number, default to 0
+      const stock = Number(v.stock_qty) || 0;
+       const ram = Number(v.ram_gb) || 0;
+      const storage = Number(v.storage_gb) || 0;
+      
+      await pool.query(
+        'INSERT INTO product_variants (product_id, color, ram_gb, storage_gb, price, stock_qty, image_path, is_main) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        [productId, v.color, v.ram_gb, v.storage_gb, price, stock, v.image_path, 1]
+      );
+    }
+
+    res.status(201).json({ ok: true });
+  } catch (err) { next(err); }
+});
+
+
+// app.get('/api/products/:id', async (req, res, next) => {
+//   try {
+//     const [products] = await pool.query(
+//       'SELECT p.*, b.name AS brand FROM products p LEFT JOIN brands b ON p.brand_id = b.brand_id WHERE p.product_id = ?',
+//       [req.params.id]
+//     )
+//     if (products.length === 0) return res.status(404).json({ error: 'Product not found' })
+    
+//     const [variants] = await pool.query('SELECT * FROM product_variants WHERE product_id = ?', [req.params.id])
+    
+//     products[0].variants = variants
+//     products[0].image = variants.find(v => v.image_path)?.image_path || null
+//     res.json(products[0])
+//   } catch (err) { next(err) }
+// })
+
+// --- PRODUCTS ROUTES ---
+
+// 1. GET all active products
+app.get('/api/products', async (req, res, next) => {
+  try {
+    const query = `
+      SELECT p.*, 
+             (SELECT image_path 
+              FROM product_variants 
+              WHERE product_id = p.product_id 
+              ORDER BY is_main DESC, variant_id ASC 
+              LIMIT 1) AS image_path
+      FROM products p 
+      WHERE p.is_active = 1
+    `
+    const [products] = await pool.query(query)
+    res.json(products)
+  } catch (err) { next(err) }
+})
+
+// 2. <<-- PLACE THE POST ROUTE HERE -->>
+app.post('/api/products', async (req, res, next) => {
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    
+      const { 
+      name, brand_id, description, base_price, 
+      chipset, display, battery, camera, variants 
+    } = req.body;
+    // const { name, brand_id, description, base_price, variants } = req.body;
+    
+    const [pResult] = await connection.query(
+      'INSERT INTO products (name, brand_id, description, base_price) VALUES (?, ?, ?, ?)',
+      [name, brand_id, description, base_price]
+    );
+    const productId = pResult.insertId;
+
+    for (const v of variants) {
+      await connection.query(
+        'INSERT INTO product_variants (product_id, color, ram_gb, storage_gb, price, stock_qty, image_path, is_main) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        [productId, v.color, v.ram_gb, v.storage_gb, v.price || base_price, v.stock_qty, v.image_path, 1]
+      );
+    }
+
+    await connection.commit();
+    res.status(201).json({ ok: true });
+  } catch (err) {
+    await connection.rollback();
+    console.error(err);
+    next(err);
+  } finally {
+    connection.release();
+  }
+});
+
+// 3. GET single product by ID
+app.get('/api/products/:id', async (req, res, next) => {
+  try {
+    const [products] = await pool.query(
+      'SELECT p.*, b.name AS brand FROM products p LEFT JOIN brands b ON p.brand_id = b.brand_id WHERE p.product_id = ?',
+      [req.params.id]
+    )
+    if (products.length === 0) return res.status(404).json({ error: 'Product not found' })
+    
+    const [variants] = await pool.query('SELECT * FROM product_variants WHERE product_id = ?', [req.params.id])
+    
+    products[0].variants = variants
+    products[0].image = variants.find(v => v.image_path)?.image_path || null
+    res.json(products[0])
+  } catch (err) { next(err) }
+})
+
+// --- UNKNOWN API ROUTE ---
+app.use('/api', (req, res) => res.status(404).json({ error: 'Route not found' }))
+
+// --- ERROR HANDLER ---
+app.use((err, req, res, next) => {
+  console.error(err)
+  res.status(500).json({ error: 'Something went wrong on the server' })
+})
+
+const port = process.env.PORT || 5000
+app.listen(port, () => console.log(`Mobosen API running on http://localhost:${port}`))
